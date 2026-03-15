@@ -2,3 +2,6 @@ agent-relay-sdk[communicate]
 python-dotenv
 httpx
 aiohttp
+openai
+fastapi
+uvicorn[standard]

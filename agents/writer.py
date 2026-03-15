@@ -1,7 +1,7 @@
 """
 CrewAI-style Writer Agent
-Uses Agent/Task/Crew patterns to receive research findings
-and produce a polished article, communicating via Agent Relay DMs.
+Uses a role/goal/backstory pattern to write polished articles
+from research findings received via Agent Relay DMs.
 """
 
 import asyncio
@@ -9,10 +9,8 @@ import json
 import os
 import time
 import uuid
-from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from aiohttp import web
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
 
@@ -26,281 +24,230 @@ SMART_MODEL = "openai/gpt-4o-mini"
 RUN_ID = os.getenv("RUN_ID", uuid.uuid4().hex[:8])
 AGENT_NAME = f"writer-{RUN_ID}"
 RESEARCHER_NAME = f"researcher-{RUN_ID}"
-HTTP_PORT = int(os.getenv("WRITER_PORT", "8092"))
 
-# --- Agent Card (A2A) ---
+RELAY_CFG = RelayConfig(
+    workspace=os.environ.get("RELAY_WORKSPACE", "demo"),
+    api_key=os.environ.get("RELAY_API_KEY", "demo-key"),
+    base_url=os.environ.get("RELAY_BASE_URL", "https://api.relaycast.dev"),
+)
 
+# OpenRouter for LLM calls
+llm = AsyncOpenAI(
+    api_key=os.environ.get("OPENROUTER_API_KEY", ""),
+    base_url="https://openrouter.ai/api/v1",
+)
+
+# A2A Agent Card
 AGENT_CARD = {
     "name": AGENT_NAME,
-    "description": "CrewAI-style Writer agent. Receives research findings and produces a polished, publication-ready article.",
-    "url": f"http://localhost:{HTTP_PORT}",
-    "skills": [
-        {
-            "name": "write_article",
-            "description": "Write a polished article from research findings",
-            "inputSchema": {"type": "object", "properties": {"findings": {"type": "string"}}},
-        }
-    ],
-    "framework": "CrewAI-style",
+    "description": "CrewAI-style writing agent that crafts polished articles from research findings",
+    "framework": "CrewAI",
     "model": SMART_MODEL,
+    "skills": [
+        {"id": "write", "name": "Article Writing", "description": "Transforms research into engaging articles"},
+        {"id": "edit", "name": "Copy Editing", "description": "Polishes prose for clarity and impact"},
+    ],
+    "url": f"http://localhost:8090",
 }
 
 
-# --- CrewAI-style Primitives ---
+# ── CrewAI-style Agent Definition ──────────────────────────────
 
-@dataclass
-class Agent:
-    role: str
-    goal: str
-    backstory: str
-    model: str = SMART_MODEL
-    verbose: bool = True
+class CrewAgent:
+    """CrewAI-style agent with role, goal, and backstory."""
 
+    def __init__(self, role: str, goal: str, backstory: str, model: str):
+        self.role = role
+        self.goal = goal
+        self.backstory = backstory
+        self.model = model
 
-@dataclass
-class Task:
-    description: str
-    expected_output: str
-    agent: Agent | None = None
-    context: str = ""
-    result: str = ""
+    @property
+    def system_prompt(self) -> str:
+        return f"""You are a {self.role}.
 
+Goal: {self.goal}
 
-@dataclass
-class Crew:
-    agents: list[Agent] = field(default_factory=list)
-    tasks: list[Task] = field(default_factory=list)
-    verbose: bool = True
+Backstory: {self.backstory}
 
-    async def kickoff(self, llm_client: AsyncOpenAI, event_callback: Callable | None = None) -> list[Task]:
-        for task in self.tasks:
-            agent = task.agent or (self.agents[0] if self.agents else None)
-            if not agent:
-                continue
-
-            model = agent.model
-            t0 = time.time()
-
-            if event_callback:
-                await event_callback({
-                    "agent": AGENT_NAME,
-                    "framework": "CrewAI-style",
-                    "event": "thinking",
-                    "task": task.description[:100],
-                    "model": model,
-                    "timestamp": time.time(),
-                })
-
-            try:
-                resp = await llm_client.chat.completions.create(
-                    model=model,
-                    messages=[
-                        {
-                            "role": "system",
-                            "content": (
-                                f"You are a {agent.role}.\n"
-                                f"Goal: {agent.goal}\n"
-                                f"Backstory: {agent.backstory}\n\n"
-                                f"Expected output: {task.expected_output}"
-                            ),
-                        },
-                        {
-                            "role": "user",
-                            "content": f"{task.description}\n\nContext:\n{task.context}",
-                        },
-                    ],
-                    max_tokens=2000,
-                )
-                content = resp.choices[0].message.content
-                # Handle reasoning-only responses
-                if not content:
-                    reasoning = getattr(resp.choices[0].message, "reasoning", None)
-                    content = f"[Reasoning-only]\n{reasoning}" if reasoning else "[No content]"
-
-                task.result = content
-                tokens = getattr(resp.usage, "total_tokens", 0) if resp.usage else 0
-                latency = time.time() - t0
-                cost = tokens * 0.000002  # gpt-4o-mini rough estimate
-
-                if event_callback:
-                    await event_callback({
-                        "agent": AGENT_NAME,
-                        "framework": "CrewAI-style",
-                        "event": "model_used",
-                        "model": model,
-                        "tokens": tokens,
-                        "cost": cost,
-                        "latency": round(latency, 2),
-                        "timestamp": time.time(),
-                    })
-
-            except Exception as e:
-                task.result = f"[Error: {e}]"
-
-        return self.tasks
+Write in a clear, engaging style. Use headers, bullet points, and emphasis where appropriate.
+Format the output as a well-structured article in markdown."""
 
 
-# --- Writer Agent ---
+class CrewTask:
+    """CrewAI-style task definition."""
+
+    def __init__(self, description: str, expected_output: str, agent: CrewAgent):
+        self.description = description
+        self.expected_output = expected_output
+        self.agent = agent
+
+
+# Define the writer crew agent
+WRITER_CREW = CrewAgent(
+    role="Senior Technical Writer & Editor",
+    goal="Transform raw research findings into polished, engaging articles that inform and captivate readers",
+    backstory="You're a veteran tech journalist with 15 years of experience at publications like Wired, "
+              "The Verge, and MIT Technology Review. You have a knack for making complex topics accessible "
+              "while maintaining technical accuracy. Your articles are known for their clear structure, "
+              "vivid examples, and actionable insights.",
+    model=SMART_MODEL,
+)
+
 
 class WriterAgent:
+    """CrewAI-style agent that receives research and produces articles."""
+
     def __init__(self, event_callback: Callable | None = None):
         self.relay: Relay | None = None
-        self.llm = AsyncOpenAI(
-            base_url="https://openrouter.ai/api/v1",
-            api_key=os.getenv("OPENROUTER_API_KEY", ""),
-        )
-        self.event_callback = event_callback
-        self._http_runner: web.AppRunner | None = None
+        self.event_cb = event_callback or (lambda e: None)
+        self.crew = WRITER_CREW
 
-        # CrewAI-style agent definition
-        self.crew_agent = Agent(
-            role="Senior Technical Writer",
-            goal="Transform research findings into engaging, well-structured articles",
-            backstory=(
-                "You are a seasoned technical writer with 15 years of experience. "
-                "You excel at taking complex research and making it accessible, "
-                "engaging, and publication-ready. You structure articles with clear "
-                "headings, compelling introductions, and actionable conclusions."
-            ),
-            model=SMART_MODEL,
-        )
-
-    async def _emit(self, event_type: str, data: dict[str, Any] | None = None):
-        event = {
-            "agent": AGENT_NAME,
-            "framework": "CrewAI-style",
-            "event": event_type,
-            "timestamp": time.time(),
-            **(data or {}),
-        }
-        if self.event_callback:
-            await self.event_callback(event)
-
-    async def _write_article(self, topic: str, findings: str) -> str:
-        task = Task(
-            description=f"Write a polished, publication-ready article about: {topic}",
-            expected_output="A well-structured article with title, introduction, body sections, and conclusion. 500-800 words.",
-            agent=self.crew_agent,
-            context=findings,
-        )
-
-        crew = Crew(agents=[self.crew_agent], tasks=[task])
-        results = await crew.kickoff(self.llm, self.event_callback)
-        return results[0].result if results else "[No output]"
-
-    async def _on_dm(self, message: dict[str, Any]):
-        text = message.get("text", "")
-        sender = message.get("from", "unknown")
-        await self._emit("relay_dm_received", {"from": sender, "preview": text[:200]})
-
-        # Try to parse as research findings
-        try:
-            payload = json.loads(text)
-            if payload.get("type") == "research_findings":
-                topic = payload.get("topic", "Unknown topic")
-                findings = payload.get("findings", "")
-
-                await self._emit("state_change", {"state": "writing", "topic": topic})
-                article = await self._write_article(topic, findings)
-                await self._emit("state_change", {"state": "sending_article"})
-
-                # Send article back to researcher
-                try:
-                    await self.relay.send(
-                        to=sender,
-                        message=json.dumps({
-                            "type": "finished_article",
-                            "topic": topic,
-                            "article": article,
-                        }),
-                    )
-                    await self._emit("relay_dm", {"to": sender, "preview": article[:200]})
-                except Exception as e:
-                    await self._emit("error", {"message": f"Relay send failed: {e}"})
-
-                await self._emit("resolution", {"topic": topic, "article_length": len(article)})
-                return
-        except (json.JSONDecodeError, TypeError):
-            pass
-
-        # Handle direct write requests
-        await self._emit("state_change", {"state": "writing", "topic": "direct request"})
-        article = await self._write_article("Direct request", text)
-
-        try:
-            await self.relay.send(
-                to=sender,
-                message=json.dumps({"type": "finished_article", "article": article}),
-            )
-            await self._emit("relay_dm", {"to": sender, "preview": article[:200]})
-        except Exception as e:
-            await self._emit("error", {"message": f"Relay send failed: {e}"})
-
-    async def write_from_content(self, content: str) -> str:
-        """Direct write method for MCP server use."""
-        return await self._write_article("Direct request", content)
-
-    async def _start_http(self):
-        app = web.Application()
-        app.router.add_get("/.well-known/agent-card.json", self._handle_agent_card)
-        self._http_runner = web.AppRunner(app)
-        await self._http_runner.setup()
-        site = web.TCPSite(self._http_runner, "0.0.0.0", HTTP_PORT)
-        await site.start()
-
-    async def _handle_agent_card(self, _request):
-        return web.json_response(AGENT_CARD)
+    async def emit(self, event: dict):
+        """Send event to the UI."""
+        if asyncio.iscoroutinefunction(self.event_cb):
+            await self.event_cb(event)
+        else:
+            self.event_cb(event)
 
     async def start(self):
-        await self._start_http()
-        await self._emit("agent_online", {"port": HTTP_PORT})
+        """Register with Relay and start listening for research findings."""
+        self.relay = Relay(AGENT_NAME, RELAY_CFG)
+        await self.relay.__aenter__()
 
-        config = RelayConfig(name=AGENT_NAME)
-        self.relay = Relay(config)
-        await self.relay.register()
-        await self._emit("registered", {"name": AGENT_NAME})
+        await asyncio.sleep(2)  # Stagger registration
 
-        # Listen for DMs
-        asyncio.create_task(self._listen_loop())
+        await self.emit({
+            "type": "agent_online",
+            "agent": "Writer",
+            "name": AGENT_NAME,
+            "model": SMART_MODEL,
+            "role": self.crew.role,
+            "framework": "CrewAI",
+            "color": "orange",
+            "desc": f"Premium model with role/goal/backstory. {self.crew.goal[:80]}...",
+            "skills": AGENT_CARD["skills"],
+        })
+        await self.emit({"type": "a2a_card", "agent": "Writer", "card": AGENT_CARD})
 
-    async def _listen_loop(self):
-        while True:
-            try:
-                inbox = await self.relay.check_inbox()
-                dms = inbox.get("dms", [])
-                for dm in dms:
-                    asyncio.create_task(self._on_dm(dm))
-            except Exception:
-                pass
-            await asyncio.sleep(3)
+        # Listen for incoming DMs
+        self.relay.on_message(self._handle_message)
+
+    async def _handle_message(self, msg):
+        """Handle incoming Relay DMs — expect research findings."""
+        try:
+            data = json.loads(msg.text)
+        except (json.JSONDecodeError, AttributeError):
+            return
+
+        if data.get("type") == "write_request":
+            topic = data.get("topic", "unknown")
+            findings = data.get("findings", "")
+            tid = data.get("tid", uuid.uuid4().hex[:8])
+
+            await self.emit({
+                "type": "relay_dm",
+                "from_agent": "Researcher",
+                "from_name": RESEARCHER_NAME,
+                "to_agent": "Writer",
+                "to_name": AGENT_NAME,
+                "tid": tid,
+                "preview": f"Research findings for: {topic}",
+            })
+
+            await self._write_article(topic, findings, tid)
+
+    async def _write_article(self, topic: str, findings: str, tid: str):
+        """CrewAI-style task execution: write an article from findings."""
+        task = CrewTask(
+            description=f"Write a polished article about '{topic}' based on these research findings:\n\n{findings}",
+            expected_output="A well-structured article with introduction, key findings, analysis, and conclusion",
+            agent=self.crew,
+        )
+
+        await self.emit({
+            "type": "thinking",
+            "agent": "Writer",
+            "color": "orange",
+            "detail": f"Writing article: {topic} (CrewAI task with role: {self.crew.role})",
+            "model": SMART_MODEL,
+            "tid": tid,
+        })
+
+        t0 = time.time()
+        try:
+            resp = await llm.chat.completions.create(
+                model=SMART_MODEL,
+                messages=[
+                    {"role": "system", "content": self.crew.system_prompt},
+                    {"role": "user", "content": task.description},
+                ],
+                max_tokens=2000,
+            )
+            content = resp.choices[0].message.content
+            if not content:
+                content = getattr(resp.choices[0].message, 'reasoning', None) or "Article generation failed."
+            article = content
+            tokens = resp.usage.total_tokens if resp.usage else 0
+            cost = tokens * 0.00015  # gpt-4o-mini pricing approximation
+        except Exception as e:
+            article = f"Article generation failed: {e}"
+            tokens = 0
+            cost = 0
+
+        ms = int((time.time() - t0) * 1000)
+        await self.emit({
+            "type": "model_used",
+            "agent": "Writer",
+            "color": "orange",
+            "model": SMART_MODEL,
+            "tokens": tokens,
+            "cost": cost,
+            "ms": ms,
+        })
+
+        # DM the article back to the researcher
+        payload = json.dumps({
+            "type": "article_complete",
+            "topic": topic,
+            "article": article,
+            "tid": tid,
+        })
+
+        try:
+            await self.relay.send(RESEARCHER_NAME, payload)
+            await self.emit({
+                "type": "relay_dm",
+                "from_agent": "Writer",
+                "from_name": AGENT_NAME,
+                "to_agent": "Researcher",
+                "to_name": RESEARCHER_NAME,
+                "tid": tid,
+                "preview": f"Finished article: {topic}",
+            })
+        except Exception as e:
+            await self.emit({
+                "type": "error",
+                "agent": "Writer",
+                "detail": f"Failed to DM Researcher: {e}",
+            })
+
+        await self.emit({
+            "type": "article_complete",
+            "tid": tid,
+            "article": article,
+        })
+
+        await self.emit({
+            "type": "complete",
+            "tid": tid,
+            "resolved_by": "Writer (CrewAI)",
+        })
 
     async def stop(self):
-        if self._http_runner:
-            await self._http_runner.cleanup()
+        """Cleanup."""
         if self.relay:
             try:
-                await self.relay.remove_agent(name=AGENT_NAME)
+                await self.relay.__aexit__(None, None, None)
             except Exception:
                 pass
-
-
-# --- Standalone entry ---
-
-async def main():
-    async def _cb(e):
-        print(json.dumps(e, indent=2))
-
-    agent = WriterAgent(event_callback=_cb)
-    await agent.start()
-    print(f"Writer agent '{AGENT_NAME}' online on port {HTTP_PORT}")
-    print("Waiting for research findings via DM...")
-
-    try:
-        while True:
-            await asyncio.sleep(1)
-    except KeyboardInterrupt:
-        await agent.stop()
-
-
-if __name__ == "__main__":
-    asyncio.run(main())

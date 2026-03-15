@@ -114,6 +114,11 @@ stats = StatsTracker()
 # --- Event Callback ---
 
 async def event_callback(event: dict):
+    # Normalize: agents emit "type", UI expects "event"
+    if "type" in event and "event" not in event:
+        event["event"] = event.pop("type")
+    if "timestamp" not in event:
+        event["timestamp"] = time.time()
     stats.update_from_event(event)
     await event_bus.publish(event)
 
@@ -322,7 +327,7 @@ async def submit_research(req: ResearchRequest):
         "timestamp": time.time(),
     })
 
-    await researcher.submit_topic(req.topic)
+    asyncio.create_task(researcher.research_topic(req.topic))
 
     return {"status": "ok", "topic": req.topic, "researcher": RESEARCHER_NAME, "writer": WRITER_NAME}
 

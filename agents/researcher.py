@@ -12,7 +12,6 @@ import uuid
 from enum import Enum
 from typing import Any, Callable
 
-from aiohttp import web
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
 
@@ -26,29 +25,36 @@ SMART_MODEL = "openai/gpt-4o-mini"
 RUN_ID = os.getenv("RUN_ID", uuid.uuid4().hex[:8])
 AGENT_NAME = f"researcher-{RUN_ID}"
 WRITER_NAME = f"writer-{RUN_ID}"
-HTTP_PORT = int(os.getenv("RESEARCHER_PORT", "8091"))
 
-# --- Agent Card (A2A) ---
+RELAY_CFG = RelayConfig(
+    workspace=os.environ.get("RELAY_WORKSPACE", "demo"),
+    api_key=os.environ.get("RELAY_API_KEY", "demo-key"),
+    base_url=os.environ.get("RELAY_BASE_URL", "https://api.relaycast.dev"),
+)
 
+# OpenRouter for LLM calls
+llm = AsyncOpenAI(
+    api_key=os.environ.get("OPENROUTER_API_KEY", ""),
+    base_url="https://openrouter.ai/api/v1",
+)
+
+# A2A Agent Card
 AGENT_CARD = {
     "name": AGENT_NAME,
-    "description": "LangGraph-style Researcher agent. Receives a topic, researches it using LLMs, and sends structured findings to the Writer agent.",
-    "url": f"http://localhost:{HTTP_PORT}",
-    "skills": [
-        {
-            "name": "research",
-            "description": "Research a given topic and produce structured findings",
-            "inputSchema": {"type": "object", "properties": {"topic": {"type": "string"}}},
-        }
-    ],
-    "framework": "LangGraph-style",
+    "description": "LangGraph-style research agent that investigates topics and sends findings via Relay DMs",
+    "framework": "LangGraph",
     "model": FREE_MODEL,
+    "skills": [
+        {"id": "research", "name": "Research Topics", "description": "Investigates any topic using web knowledge"},
+        {"id": "summarize", "name": "Summarize Findings", "description": "Distills research into clear bullet points"},
+    ],
+    "url": f"http://localhost:8090",
 }
 
 
-# --- LangGraph-style State Machine ---
+# ── LangGraph-style State Machine ──────────────────────────────
 
-class State(str, Enum):
+class State(Enum):
     IDLE = "idle"
     RECEIVE_TOPIC = "receive_topic"
     RESEARCH = "research"
@@ -56,224 +62,173 @@ class State(str, Enum):
     DONE = "done"
 
 
-class AgentState:
-    def __init__(self):
-        self.current: State = State.IDLE
-        self.topic: str = ""
-        self.findings: str = ""
-        self.tokens_used: int = 0
-        self.cost: float = 0.0
-        self.latency: float = 0.0
-        self.model_used: str = ""
-
-
-class StateGraph:
-    """Minimal LangGraph-style state graph."""
-
-    def __init__(self):
-        self.nodes: dict[str, Callable] = {}
-        self.edges: dict[str, str] = {}
-        self.entry: str | None = None
-
-    def add_node(self, name: str, fn: Callable):
-        self.nodes[name] = fn
-
-    def add_edge(self, from_node: str, to_node: str):
-        self.edges[from_node] = to_node
-
-    def set_entry(self, name: str):
-        self.entry = name
-
-    async def run(self, state: AgentState) -> AgentState:
-        current = self.entry
-        while current and current in self.nodes:
-            await self.nodes[current](state)
-            current = self.edges.get(current)
-        return state
-
-
-# --- Researcher Agent ---
-
 class ResearcherAgent:
+    """LangGraph-style agent with explicit state transitions."""
+
     def __init__(self, event_callback: Callable | None = None):
+        self.state = State.IDLE
         self.relay: Relay | None = None
-        self.llm = AsyncOpenAI(
-            base_url="https://openrouter.ai/api/v1",
-            api_key=os.getenv("OPENROUTER_API_KEY", ""),
-        )
-        self.graph = StateGraph()
-        self.state = AgentState()
-        self.event_callback = event_callback
-        self._build_graph()
-        self._pending_topics: asyncio.Queue[str] = asyncio.Queue()
-        self._http_runner: web.AppRunner | None = None
+        self.event_cb = event_callback or (lambda e: None)
+        self.current_topic: str = ""
+        self.findings: str = ""
 
-    def _build_graph(self):
-        self.graph.add_node("receive_topic", self._receive_topic)
-        self.graph.add_node("research", self._research)
-        self.graph.add_node("send_findings", self._send_findings)
-        self.graph.set_entry("receive_topic")
-        self.graph.add_edge("receive_topic", "research")
-        self.graph.add_edge("research", "send_findings")
+    async def emit(self, event: dict):
+        """Send event to the UI."""
+        if asyncio.iscoroutinefunction(self.event_cb):
+            await self.event_cb(event)
+        else:
+            self.event_cb(event)
 
-    async def _emit(self, event_type: str, data: dict[str, Any] | None = None):
-        event = {
-            "agent": AGENT_NAME,
-            "framework": "LangGraph-style",
-            "event": event_type,
-            "timestamp": time.time(),
-            **(data or {}),
-        }
-        if self.event_callback:
-            await self.event_callback(event)
+    async def start(self):
+        """Register with Relay and start listening."""
+        self.relay = Relay(AGENT_NAME, RELAY_CFG)
+        await self.relay.__aenter__()
 
-    async def _receive_topic(self, state: AgentState):
-        state.current = State.RECEIVE_TOPIC
-        await self._emit("state_change", {"state": "receive_topic", "topic": state.topic})
+        await self.emit({
+            "type": "agent_online",
+            "agent": "Researcher",
+            "name": AGENT_NAME,
+            "model": FREE_MODEL,
+            "role": "Research & Analysis",
+            "framework": "LangGraph",
+            "color": "blue",
+            "desc": "State graph agent. Receives topics, researches using free model, DMs findings to Writer.",
+            "skills": AGENT_CARD["skills"],
+        })
+        await self.emit({"type": "a2a_card", "agent": "Researcher", "card": AGENT_CARD})
 
-    async def _research(self, state: AgentState):
-        state.current = State.RESEARCH
-        await self._emit("thinking", {"state": "research", "topic": state.topic})
+        # Listen for incoming DMs
+        self.relay.on_message(self._handle_message)
 
-        model = FREE_MODEL
+    async def _handle_message(self, msg):
+        """Handle incoming Relay DMs."""
+        try:
+            data = json.loads(msg.text)
+        except (json.JSONDecodeError, AttributeError):
+            data = {"text": str(getattr(msg, 'body', msg))}
+
+        if data.get("type") == "research_request":
+            self.current_topic = data.get("topic", "unknown")
+            await self._transition(State.RECEIVE_TOPIC)
+        elif data.get("type") == "article_complete":
+            await self.emit({
+                "type": "article_complete",
+                "tid": data.get("tid", ""),
+                "article": data.get("article", ""),
+            })
+
+    async def research_topic(self, topic: str, tid: str = ""):
+        """External trigger: start researching a topic."""
+        self.current_topic = topic
+        tid = tid or uuid.uuid4().hex[:8]
+        await self._run_graph(tid)
+        return tid
+
+    async def _run_graph(self, tid: str):
+        """Execute the state graph: receive → research → send."""
+        # State: RESEARCH
+        self.state = State.RESEARCH
+        await self.emit({
+            "type": "thinking",
+            "agent": "Researcher",
+            "color": "blue",
+            "detail": f"Researching: {self.current_topic}",
+            "model": FREE_MODEL,
+            "tid": tid,
+        })
+
         t0 = time.time()
         try:
-            resp = await self.llm.chat.completions.create(
-                model=model,
+            resp = await llm.chat.completions.create(
+                model=FREE_MODEL,
                 messages=[
-                    {"role": "system", "content": "You are a thorough researcher. Given a topic, produce well-structured findings with key facts, statistics, and insights. Format with clear sections."},
-                    {"role": "user", "content": f"Research this topic thoroughly and provide structured findings:\n\n{state.topic}"},
+                    {"role": "system", "content": "You are a thorough research analyst. Given a topic, produce detailed findings with key facts, recent developments, and important statistics. Use bullet points."},
+                    {"role": "user", "content": f"Research this topic thoroughly: {self.current_topic}"},
                 ],
                 max_tokens=1500,
             )
             content = resp.choices[0].message.content
-            # Handle reasoning-only responses
             if not content:
-                reasoning = getattr(resp.choices[0].message, "reasoning", None)
-                if reasoning:
-                    content = f"[Reasoning-only response]\n{reasoning}"
-                else:
-                    content = "[No content returned from model]"
-            state.findings = content
-            state.tokens_used = getattr(resp.usage, "total_tokens", 0) if resp.usage else 0
-            state.model_used = model
+                # Handle reasoning-only responses
+                content = getattr(resp.choices[0].message, 'reasoning', None) or "Research findings unavailable."
+            self.findings = content
+            tokens = resp.usage.total_tokens if resp.usage else 0
+            cost = tokens * 0.00001  # approximate free model cost
         except Exception as e:
-            state.findings = f"[Research error: {e}] Falling back to summary of topic: {state.topic}"
-            state.model_used = model
+            self.findings = f"Research failed: {e}"
+            tokens = 0
+            cost = 0
 
-        state.latency = time.time() - t0
-        state.cost = state.tokens_used * 0.000001  # rough estimate
-
-        await self._emit("model_used", {
-            "model": state.model_used,
-            "tokens": state.tokens_used,
-            "cost": state.cost,
-            "latency": round(state.latency, 2),
+        ms = int((time.time() - t0) * 1000)
+        await self.emit({
+            "type": "model_used",
+            "agent": "Researcher",
+            "color": "blue",
+            "model": FREE_MODEL,
+            "tokens": tokens,
+            "cost": cost,
+            "ms": ms,
         })
 
-    async def _send_findings(self, state: AgentState):
-        state.current = State.SEND_FINDINGS
-        await self._emit("relay_dm", {"to": WRITER_NAME, "preview": state.findings[:200]})
+        await self.emit({
+            "type": "research_complete",
+            "tid": tid,
+            "findings": self.findings[:500],
+        })
+
+        # State: SEND_FINDINGS — DM the writer
+        self.state = State.SEND_FINDINGS
+        await self.emit({
+            "type": "thinking",
+            "agent": "Researcher",
+            "color": "blue",
+            "detail": f"Sending findings to Writer via Relay DM",
+            "model": FREE_MODEL,
+            "tid": tid,
+        })
+
+        payload = json.dumps({
+            "type": "write_request",
+            "topic": self.current_topic,
+            "findings": self.findings,
+            "tid": tid,
+        })
 
         try:
-            await self.relay.send(
-                to=WRITER_NAME,
-                message=json.dumps({
-                    "type": "research_findings",
-                    "topic": state.topic,
-                    "findings": state.findings,
-                    "model": state.model_used,
-                    "tokens": state.tokens_used,
-                }),
-            )
+            await self.relay.send(WRITER_NAME, payload)
+            await self.emit({
+                "type": "relay_dm",
+                "from_agent": "Researcher",
+                "from_name": AGENT_NAME,
+                "to_agent": "Writer",
+                "to_name": WRITER_NAME,
+                "tid": tid,
+                "preview": f"Research findings for: {self.current_topic}",
+            })
         except Exception as e:
-            await self._emit("error", {"message": f"Relay send failed (429?): {e}"})
+            await self.emit({
+                "type": "error",
+                "agent": "Researcher",
+                "detail": f"Failed to DM Writer: {e}",
+            })
 
-        state.current = State.DONE
-        await self._emit("state_change", {"state": "done"})
+        self.state = State.DONE
 
-    async def _start_http(self):
-        app = web.Application()
-        app.router.add_get("/.well-known/agent-card.json", self._handle_agent_card)
-        self._http_runner = web.AppRunner(app)
-        await self._http_runner.setup()
-        site = web.TCPSite(self._http_runner, "0.0.0.0", HTTP_PORT)
-        await site.start()
-
-    async def _handle_agent_card(self, _request):
-        return web.json_response(AGENT_CARD)
-
-    async def _on_dm(self, message: dict[str, Any]):
-        """Handle incoming DMs (e.g., article back from writer)."""
-        text = message.get("text", "")
-        sender = message.get("from", "unknown")
-        await self._emit("relay_dm_received", {"from": sender, "preview": text[:200]})
-
-    async def submit_topic(self, topic: str):
-        await self._pending_topics.put(topic)
-
-    async def start(self):
-        await self._start_http()
-        await self._emit("agent_online", {"port": HTTP_PORT})
-
-        config = RelayConfig(name=AGENT_NAME)
-        self.relay = Relay(config)
-        await self.relay.register()
-        await self._emit("registered", {"name": AGENT_NAME})
-
-        # Listen for DMs in background
-        asyncio.create_task(self._listen_loop())
-        # Process topics in background
-        asyncio.create_task(self._topic_loop())
-
-    async def _listen_loop(self):
-        while True:
-            try:
-                inbox = await self.relay.check_inbox()
-                dms = inbox.get("dms", [])
-                for dm in dms:
-                    await self._on_dm(dm)
-            except Exception:
-                pass
-            await asyncio.sleep(3)
-
-    async def _topic_loop(self):
-        while True:
-            topic = await self._pending_topics.get()
-            self.state = AgentState()
-            self.state.topic = topic
-            await self.graph.run(self.state)
+    async def _transition(self, new_state: State):
+        """Log state transitions (LangGraph-style)."""
+        old = self.state
+        self.state = new_state
+        await self.emit({
+            "type": "state_transition",
+            "agent": "Researcher",
+            "from": old.value,
+            "to": new_state.value,
+        })
 
     async def stop(self):
-        if self._http_runner:
-            await self._http_runner.cleanup()
+        """Cleanup."""
         if self.relay:
             try:
-                await self.relay.remove_agent(name=AGENT_NAME)
+                await self.relay.__aexit__(None, None, None)
             except Exception:
                 pass
-
-
-# --- Standalone entry ---
-
-async def main():
-    agent = ResearcherAgent(event_callback=lambda e: print(json.dumps(e, indent=2)) or asyncio.sleep(0))
-
-    async def _cb(e):
-        print(json.dumps(e, indent=2))
-
-    agent.event_callback = _cb
-    await agent.start()
-    print(f"Researcher agent '{AGENT_NAME}' online on port {HTTP_PORT}")
-    print("Waiting for DMs or topics...")
-
-    # Keep running
-    try:
-        while True:
-            await asyncio.sleep(1)
-    except KeyboardInterrupt:
-        await agent.stop()
-
-
-if __name__ == "__main__":
-    asyncio.run(main())
