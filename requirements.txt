@@ -1,0 +1,4 @@
+agent-relay-sdk[communicate]
+python-dotenv
+httpx
+aiohttp

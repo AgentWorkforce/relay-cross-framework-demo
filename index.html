@@ -1,0 +1,561 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Cross-Framework Agent Relay Demo</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+<script>
+tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        surface: {
+          50: '#f8fafc', 100: '#f1f5f9', 200: '#e2e8f0', 300: '#cbd5e1',
+          400: '#94a3b8', 500: '#64748b', 600: '#475569', 700: '#334155',
+          800: '#1e293b', 850: '#162032', 900: '#0f172a', 950: '#0a0f1a'
+        },
+        langgraph: { 400: '#60a5fa', 500: '#3b82f6', 600: '#2563eb' },
+        crewai: { 400: '#fb923c', 500: '#f97316', 600: '#ea580c' },
+        relay: { 400: '#a78bfa', 500: '#8b5cf6', 600: '#7c3aed', 700: '#6d28d9' }
+      },
+      fontFamily: { sans: ['Inter', 'sans-serif'], mono: ['JetBrains Mono', 'monospace'] }
+    }
+  }
+}
+</script>
+<style>
+  * { scrollbar-width: thin; scrollbar-color: #334155 transparent; }
+  ::-webkit-scrollbar { width: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: #334155; border-radius: 3px; }
+
+  .glass {
+    background: rgba(15, 23, 42, 0.6);
+    backdrop-filter: blur(16px);
+    border: 1px solid rgba(148, 163, 184, 0.08);
+  }
+  .glass-light {
+    background: rgba(30, 41, 59, 0.4);
+    backdrop-filter: blur(12px);
+    border: 1px solid rgba(148, 163, 184, 0.06);
+  }
+
+  @keyframes pulseGlow { 0%, 100% { opacity: 0.4; } 50% { opacity: 1; } }
+  @keyframes slideIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+  @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+
+  .animate-slide-in { animation: slideIn 0.3s ease-out; }
+  .animate-fade-in { animation: fadeIn 0.4s ease-out; }
+  .pulse-glow { animation: pulseGlow 2s ease-in-out infinite; }
+
+  .dm-highlight {
+    background: linear-gradient(135deg, rgba(139, 92, 246, 0.08), rgba(99, 102, 241, 0.05));
+    border-left: 3px solid #8b5cf6;
+  }
+  .event-item { border-left: 3px solid transparent; }
+  .event-item:hover { background: rgba(30, 41, 59, 0.3); }
+
+  .thinking-dots::after {
+    content: '...';
+    animation: dots 1.4s steps(4, end) infinite;
+  }
+  @keyframes dots {
+    0%, 20% { content: ''; } 40% { content: '.'; } 60% { content: '..'; } 80%, 100% { content: '...'; }
+  }
+
+  .badge-langgraph { background: rgba(59, 130, 246, 0.15); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.25); }
+  .badge-crewai { background: rgba(249, 115, 22, 0.15); color: #fb923c; border: 1px solid rgba(249, 115, 22, 0.25); }
+  .badge-relay { background: rgba(139, 92, 246, 0.15); color: #a78bfa; border: 1px solid rgba(139, 92, 246, 0.25); }
+
+  details summary { cursor: pointer; list-style: none; }
+  details summary::-webkit-details-marker { display: none; }
+  details summary::before { content: '\25B6'; display: inline-block; margin-right: 6px; font-size: 0.65em; transition: transform 0.2s; }
+  details[open] summary::before { transform: rotate(90deg); }
+
+  .article-content h1 { font-size: 1.5rem; font-weight: 700; margin: 1rem 0 0.5rem; }
+  .article-content h2 { font-size: 1.25rem; font-weight: 600; margin: 0.75rem 0 0.5rem; color: #e2e8f0; }
+  .article-content h3 { font-size: 1.1rem; font-weight: 600; margin: 0.5rem 0 0.25rem; color: #cbd5e1; }
+  .article-content p { margin: 0.5rem 0; line-height: 1.7; color: #94a3b8; }
+  .article-content ul, .article-content ol { margin: 0.5rem 0; padding-left: 1.5rem; color: #94a3b8; }
+  .article-content li { margin: 0.25rem 0; }
+  .article-content strong { color: #e2e8f0; }
+  .article-content code { background: rgba(30,41,59,0.6); padding: 2px 6px; border-radius: 4px; font-size: 0.85em; }
+  .article-content blockquote { border-left: 3px solid #8b5cf6; padding-left: 1rem; margin: 0.75rem 0; color: #94a3b8; font-style: italic; }
+</style>
+</head>
+<body class="bg-surface-950 text-surface-200 font-sans min-h-screen flex flex-col">
+
+<!-- Navbar -->
+<nav class="glass border-b border-surface-700/30 sticky top-0 z-50">
+  <div class="max-w-[1600px] mx-auto px-6 py-3 flex items-center justify-between">
+    <div class="flex items-center gap-3">
+      <img src="assets/agent-relay-icon-white.svg" alt="Agent Relay" class="h-7 w-auto">
+      <span class="text-lg font-semibold text-white tracking-tight">Cross-Framework Demo</span>
+      <span class="badge-relay text-xs font-mono px-2 py-0.5 rounded-full">LIVE</span>
+    </div>
+    <div class="flex items-center gap-4">
+      <div id="ws-status" class="flex items-center gap-2 text-sm">
+        <span class="w-2 h-2 rounded-full bg-surface-500"></span>
+        <span class="text-surface-400">Connecting...</span>
+      </div>
+    </div>
+  </div>
+</nav>
+
+<!-- Main -->
+<main class="flex-1 max-w-[1600px] mx-auto w-full px-6 py-6 grid grid-cols-12 gap-6">
+
+  <!-- Left Panel -->
+  <aside class="col-span-12 lg:col-span-4 flex flex-col gap-5">
+
+    <!-- Topic Input -->
+    <section class="glass rounded-xl p-5">
+      <h2 class="text-sm font-semibold text-surface-300 uppercase tracking-wider mb-3">Research Topic</h2>
+      <textarea id="topic-input" rows="3"
+        class="w-full bg-surface-900/80 border border-surface-700/50 rounded-lg px-4 py-3 text-sm text-white placeholder-surface-500 focus:outline-none focus:border-relay-500/50 focus:ring-1 focus:ring-relay-500/20 resize-none transition"
+        placeholder="Enter a research topic..."></textarea>
+      <button id="submit-btn" onclick="submitTopic()"
+        class="w-full mt-3 bg-gradient-to-r from-relay-600 to-relay-500 hover:from-relay-500 hover:to-relay-400 text-white font-semibold py-2.5 px-4 rounded-lg transition-all duration-200 text-sm flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+        Start Research
+      </button>
+      <div class="flex flex-wrap gap-2 mt-3">
+        <button onclick="fillTopic('AI in Healthcare')" class="glass-light text-xs px-3 py-1.5 rounded-full text-surface-300 hover:text-white hover:border-relay-500/30 transition">AI in Healthcare</button>
+        <button onclick="fillTopic('Quantum Computing 2026')" class="glass-light text-xs px-3 py-1.5 rounded-full text-surface-300 hover:text-white hover:border-relay-500/30 transition">Quantum Computing 2026</button>
+        <button onclick="fillTopic('Mars Colony')" class="glass-light text-xs px-3 py-1.5 rounded-full text-surface-300 hover:text-white hover:border-relay-500/30 transition">Mars Colony</button>
+        <button onclick="fillTopic('Ocean Cleanup Tech')" class="glass-light text-xs px-3 py-1.5 rounded-full text-surface-300 hover:text-white hover:border-relay-500/30 transition">Ocean Cleanup Tech</button>
+      </div>
+    </section>
+
+    <!-- Agent Roster -->
+    <section class="glass rounded-xl p-5">
+      <h2 class="text-sm font-semibold text-surface-300 uppercase tracking-wider mb-3">Agent Roster</h2>
+      <div id="agent-roster" class="space-y-3">
+        <!-- Placeholder cards -->
+        <div class="glass-light rounded-lg p-4 border-l-4 border-surface-600">
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-surface-500 text-sm font-medium">Waiting for agents...</span>
+          </div>
+          <p class="text-xs text-surface-600">Agents will appear here when they come online</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- How it works -->
+    <section class="glass rounded-xl p-5">
+      <h2 class="text-sm font-semibold text-surface-300 uppercase tracking-wider mb-3">How It Works</h2>
+      <ol class="space-y-3 text-sm">
+        <li class="flex gap-3">
+          <span class="flex-shrink-0 w-6 h-6 rounded-full bg-surface-800 border border-surface-600 flex items-center justify-center text-xs font-bold text-surface-300">1</span>
+          <span class="text-surface-400 pt-0.5">You submit a research topic</span>
+        </li>
+        <li class="flex gap-3">
+          <span class="flex-shrink-0 w-6 h-6 rounded-full bg-langgraph-600/20 border border-langgraph-500/30 flex items-center justify-center text-xs font-bold text-langgraph-400">2</span>
+          <span class="text-surface-400 pt-0.5"><strong class="text-langgraph-400">Researcher</strong> (LangGraph) receives it, researches using free model</span>
+        </li>
+        <li class="flex gap-3">
+          <span class="flex-shrink-0 w-6 h-6 rounded-full bg-relay-600/20 border border-relay-500/30 flex items-center justify-center text-xs font-bold text-relay-400">3</span>
+          <span class="text-surface-400 pt-0.5">Researcher <strong class="text-relay-400">DMs findings</strong> to Writer via Agent Relay</span>
+        </li>
+        <li class="flex gap-3">
+          <span class="flex-shrink-0 w-6 h-6 rounded-full bg-crewai-600/20 border border-crewai-500/30 flex items-center justify-center text-xs font-bold text-crewai-400">4</span>
+          <span class="text-surface-400 pt-0.5"><strong class="text-crewai-400">Writer</strong> (CrewAI) receives findings, writes article using premium model</span>
+        </li>
+        <li class="flex gap-3">
+          <span class="flex-shrink-0 w-6 h-6 rounded-full bg-relay-600/20 border border-relay-500/30 flex items-center justify-center text-xs font-bold text-relay-400">5</span>
+          <span class="text-surface-400 pt-0.5">Writer <strong class="text-relay-400">DMs finished article</strong> back</span>
+        </li>
+        <li class="flex gap-3">
+          <span class="flex-shrink-0 w-6 h-6 rounded-full bg-surface-800 border border-surface-600 flex items-center justify-center text-xs font-bold text-surface-300">6</span>
+          <span class="text-surface-400 pt-0.5">Both agents expose <strong class="text-white">A2A-compliant</strong> endpoints</span>
+        </li>
+      </ol>
+      <div class="mt-4 p-3 rounded-lg bg-surface-900/50 border border-surface-700/30">
+        <p class="text-xs text-surface-500 flex items-start gap-2">
+          <svg class="w-4 h-4 mt-0.5 flex-shrink-0 text-relay-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+          <span><strong class="text-surface-400">MCP Integration:</strong> These agents are also available as MCP tools for Claude Desktop</span>
+        </p>
+      </div>
+    </section>
+  </aside>
+
+  <!-- Right Panel: Live Feed -->
+  <section class="col-span-12 lg:col-span-8 flex flex-col gap-5">
+
+    <!-- Pitch -->
+    <div class="glass rounded-xl px-6 py-4 flex items-center justify-between">
+      <p class="text-base font-medium text-white">
+        Your agents already have hands <span class="text-surface-400">(MCP)</span>.
+        <span class="text-relay-400 font-semibold"> Now give them voices.</span>
+      </p>
+      <div class="flex items-center gap-2">
+        <span class="badge-langgraph text-xs font-mono px-2 py-0.5 rounded">LangGraph</span>
+        <svg class="w-4 h-4 text-relay-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4"/></svg>
+        <span class="badge-crewai text-xs font-mono px-2 py-0.5 rounded">CrewAI</span>
+      </div>
+    </div>
+
+    <!-- Feed -->
+    <div class="glass rounded-xl flex flex-col flex-1 min-h-0 overflow-hidden">
+      <div class="px-5 py-3 border-b border-surface-700/30 flex items-center justify-between">
+        <h2 class="text-sm font-semibold text-surface-300 uppercase tracking-wider">Live Event Feed</h2>
+        <div class="flex items-center gap-3">
+          <span id="event-count" class="text-xs text-surface-500 font-mono">0 events</span>
+          <button onclick="clearFeed()" class="text-xs text-surface-500 hover:text-surface-300 transition">Clear</button>
+        </div>
+      </div>
+      <div id="feed" class="flex-1 overflow-y-auto p-4 space-y-2" style="max-height: calc(100vh - 260px);">
+        <div class="text-center py-12 text-surface-600 animate-fade-in">
+          <svg class="w-12 h-12 mx-auto mb-3 text-surface-700" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M8.625 12a.375.375 0 11-.75 0 .375.375 0 01.75 0zm0 0H8.25m4.125 0a.375.375 0 11-.75 0 .375.375 0 01.75 0zm0 0H12m4.125 0a.375.375 0 11-.75 0 .375.375 0 01.75 0zm0 0h-.375M21 12c0 4.556-4.03 8.25-9 8.25a9.764 9.764 0 01-2.555-.337A5.972 5.972 0 015.41 20.97a5.969 5.969 0 01-.474-.065 4.48 4.48 0 00.978-2.025c.09-.457-.133-.901-.467-1.226C3.93 16.178 3 14.189 3 12c0-4.556 4.03-8.25 9-8.25s9 3.694 9 8.25z"/></svg>
+          <p class="text-sm">Waiting for events...</p>
+          <p class="text-xs text-surface-700 mt-1">Submit a topic or wait for agents to come online</p>
+        </div>
+      </div>
+    </div>
+
+  </section>
+</main>
+
+<!-- Footer -->
+<footer class="border-t border-surface-800/50 py-4 mt-auto">
+  <div class="max-w-[1600px] mx-auto px-6 flex items-center justify-between">
+    <div class="flex items-center gap-2">
+      <img src="assets/agent-relay-icon-white.svg" alt="" class="h-4 w-auto opacity-40">
+      <span class="text-xs text-surface-600">Powered by Agent Relay</span>
+    </div>
+    <span class="text-xs text-surface-700">Cross-framework agent communication protocol</span>
+  </div>
+</footer>
+
+<script>
+const AGENTS = {};
+let eventCount = 0;
+let ws = null;
+let firstEvent = true;
+
+// --- WebSocket ---
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  ws = new WebSocket(`${proto}//${location.hostname}:8090/ws`);
+
+  ws.onopen = () => {
+    document.getElementById('ws-status').innerHTML =
+      '<span class="w-2 h-2 rounded-full bg-emerald-400 pulse-glow"></span><span class="text-emerald-400 text-sm">Connected</span>';
+  };
+
+  ws.onclose = () => {
+    document.getElementById('ws-status').innerHTML =
+      '<span class="w-2 h-2 rounded-full bg-red-400"></span><span class="text-red-400 text-sm">Disconnected</span>';
+    setTimeout(connect, 3000);
+  };
+
+  ws.onerror = () => ws.close();
+
+  ws.onmessage = (e) => {
+    try {
+      const data = JSON.parse(e.data);
+      handleEvent(data);
+    } catch (err) {
+      console.error('WS parse error:', err);
+    }
+  };
+}
+
+// --- Event Routing ---
+function handleEvent(evt) {
+  const type = evt.type || evt.event;
+  if (!type) return;
+
+  if (firstEvent) {
+    document.getElementById('feed').innerHTML = '';
+    firstEvent = false;
+  }
+
+  switch (type) {
+    case 'agent_online': renderAgentOnline(evt); break;
+    case 'thinking': renderThinking(evt); break;
+    case 'model_used': renderModelUsed(evt); break;
+    case 'relay_dm': renderRelayDM(evt); break;
+    case 'a2a_card': renderA2ACard(evt); break;
+    case 'research_complete': renderResearchComplete(evt); break;
+    case 'article_complete': renderArticleComplete(evt); break;
+    case 'complete': renderComplete(evt); break;
+    default: renderGeneric(evt);
+  }
+  bumpCount();
+}
+
+function bumpCount() {
+  eventCount++;
+  document.getElementById('event-count').textContent = `${eventCount} event${eventCount !== 1 ? 's' : ''}`;
+}
+
+function ts() {
+  return new Date().toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+// --- Renderers ---
+function renderAgentOnline(evt) {
+  AGENTS[evt.agent] = evt;
+  updateRoster();
+
+  const fw = evt.framework?.toLowerCase() || '';
+  const badgeClass = fw.includes('langgraph') ? 'badge-langgraph' : fw.includes('crewai') ? 'badge-crewai' : 'badge-relay';
+  const color = evt.color || '#94a3b8';
+
+  appendFeed(`
+    <div class="event-item rounded-lg p-4 animate-slide-in" style="border-left-color: ${color}">
+      <div class="flex items-center gap-2 mb-2">
+        <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+        <span class="font-semibold text-white text-sm">${esc(evt.name || evt.agent)}</span>
+        <span class="${badgeClass} text-[10px] font-mono px-1.5 py-0.5 rounded">${esc(evt.framework || 'Unknown')}</span>
+        <span class="text-xs text-surface-500 ml-auto font-mono">${ts()}</span>
+      </div>
+      <p class="text-xs text-surface-400 mb-1">${esc(evt.role || '')} ${evt.desc ? '&mdash; ' + esc(evt.desc) : ''}</p>
+      <div class="flex items-center gap-2 text-[10px] text-surface-500">
+        <span>Model: <span class="text-surface-300 font-mono">${esc(evt.model || 'N/A')}</span></span>
+        ${evt.skills ? '<span>Skills: ' + evt.skills.map(s => `<span class="badge-relay px-1 py-0 rounded text-[9px]">${esc(s)}</span>`).join(' ') + '</span>' : ''}
+      </div>
+    </div>
+  `);
+}
+
+function renderThinking(evt) {
+  const color = evt.color || '#94a3b8';
+  const name = AGENTS[evt.agent]?.name || evt.agent;
+
+  appendFeed(`
+    <div class="event-item rounded-lg px-4 py-3 animate-slide-in" style="border-left-color: ${color}">
+      <div class="flex items-center gap-2">
+        <span class="w-1.5 h-1.5 rounded-full pulse-glow" style="background: ${color}"></span>
+        <span class="text-sm font-medium" style="color: ${color}">${esc(name)}</span>
+        <span class="text-xs text-surface-500">is thinking<span class="thinking-dots"></span></span>
+        <span class="text-xs text-surface-600 ml-auto font-mono">${ts()}</span>
+      </div>
+      ${evt.detail ? `<p class="text-xs text-surface-500 mt-1 ml-4">${esc(evt.detail)}</p>` : ''}
+    </div>
+  `);
+}
+
+function renderModelUsed(evt) {
+  const color = evt.color || '#94a3b8';
+  const name = AGENTS[evt.agent]?.name || evt.agent;
+
+  appendFeed(`
+    <div class="event-item rounded-lg px-4 py-3 animate-slide-in" style="border-left-color: ${color}">
+      <div class="flex items-center gap-2">
+        <svg class="w-3.5 h-3.5 text-surface-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2z"/></svg>
+        <span class="text-sm font-medium" style="color: ${color}">${esc(name)}</span>
+        <span class="text-xs font-mono text-surface-400">${esc(evt.model || '')}</span>
+        <span class="text-xs text-surface-600 ml-auto font-mono">${ts()}</span>
+      </div>
+      <div class="flex items-center gap-4 mt-1 ml-6 text-[10px] text-surface-500">
+        ${evt.tokens ? `<span>${evt.tokens.toLocaleString()} tokens</span>` : ''}
+        ${evt.cost != null ? `<span>$${Number(evt.cost).toFixed(4)}</span>` : ''}
+        ${evt.ms ? `<span>${evt.ms}ms</span>` : ''}
+      </div>
+    </div>
+  `);
+}
+
+function renderRelayDM(evt) {
+  const fromName = evt.from_name || AGENTS[evt.from_agent]?.name || evt.from_agent;
+  const toName = evt.to_name || AGENTS[evt.to_agent]?.name || evt.to_agent;
+  const fromColor = AGENTS[evt.from_agent]?.color || '#a78bfa';
+  const toColor = AGENTS[evt.to_agent]?.color || '#a78bfa';
+
+  appendFeed(`
+    <div class="dm-highlight rounded-lg p-4 animate-slide-in">
+      <div class="flex items-center gap-2 mb-2">
+        <svg class="w-4 h-4 text-relay-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/></svg>
+        <span class="text-sm font-semibold text-relay-300">Relay DM</span>
+        <span class="text-xs text-surface-600 ml-auto font-mono">${ts()}</span>
+      </div>
+      <div class="flex items-center gap-2 text-sm">
+        <span class="font-medium" style="color: ${fromColor}">${esc(fromName)}</span>
+        <svg class="w-4 h-4 text-relay-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 8l4 4m0 0l-4 4m4-4H3"/></svg>
+        <span class="font-medium" style="color: ${toColor}">${esc(toName)}</span>
+      </div>
+      ${evt.preview ? `<p class="text-xs text-surface-400 mt-2 line-clamp-2">${esc(evt.preview)}</p>` : ''}
+    </div>
+  `);
+}
+
+function renderA2ACard(evt) {
+  const name = AGENTS[evt.agent]?.name || evt.agent;
+  const color = AGENTS[evt.agent]?.color || '#94a3b8';
+  const json = JSON.stringify(evt.card, null, 2);
+
+  appendFeed(`
+    <div class="event-item rounded-lg p-4 animate-slide-in" style="border-left-color: ${color}">
+      <div class="flex items-center gap-2 mb-2">
+        <svg class="w-4 h-4 text-surface-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V8a2 2 0 00-2-2h-5m-4 0V5a2 2 0 114 0v1m-4 0a2 2 0 104 0"/></svg>
+        <span class="text-sm font-semibold text-white">A2A Card</span>
+        <span class="text-xs" style="color: ${color}">${esc(name)}</span>
+        <span class="text-xs text-surface-600 ml-auto font-mono">${ts()}</span>
+      </div>
+      <details class="mt-1">
+        <summary class="text-xs text-surface-400 hover:text-surface-300 transition">View Agent Card JSON</summary>
+        <pre class="mt-2 p-3 bg-surface-900/80 rounded-lg text-[11px] text-surface-400 font-mono overflow-x-auto max-h-48 overflow-y-auto">${esc(json)}</pre>
+      </details>
+    </div>
+  `);
+}
+
+function renderResearchComplete(evt) {
+  appendFeed(`
+    <div class="event-item rounded-lg p-4 animate-slide-in border-l-langgraph-400" style="border-left-color: #60a5fa">
+      <div class="flex items-center gap-2 mb-2">
+        <svg class="w-4 h-4 text-langgraph-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+        <span class="text-sm font-semibold text-langgraph-400">Research Complete</span>
+        <span class="text-xs text-surface-600 ml-auto font-mono">${ts()}</span>
+      </div>
+      <details>
+        <summary class="text-xs text-surface-400 hover:text-surface-300 transition">View Research Findings</summary>
+        <div class="mt-2 p-4 bg-surface-900/80 rounded-lg text-sm text-surface-300 leading-relaxed max-h-64 overflow-y-auto article-content">${renderMarkdown(evt.findings || '')}</div>
+      </details>
+    </div>
+  `);
+}
+
+function renderArticleComplete(evt) {
+  appendFeed(`
+    <div class="rounded-xl p-5 animate-slide-in border border-crewai-500/20" style="background: linear-gradient(135deg, rgba(249,115,22,0.05), rgba(139,92,246,0.03));">
+      <div class="flex items-center gap-2 mb-3">
+        <svg class="w-5 h-5 text-crewai-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/></svg>
+        <span class="text-base font-bold text-crewai-400">Article Complete</span>
+        <span class="text-xs text-surface-600 ml-auto font-mono">${ts()}</span>
+      </div>
+      <div class="p-4 bg-surface-900/60 rounded-lg text-sm text-surface-300 leading-relaxed max-h-[500px] overflow-y-auto article-content">${renderMarkdown(evt.article || '')}</div>
+    </div>
+  `);
+}
+
+function renderComplete(evt) {
+  appendFeed(`
+    <div class="rounded-xl p-5 text-center animate-slide-in" style="background: linear-gradient(135deg, rgba(16,185,129,0.08), rgba(139,92,246,0.05)); border: 1px solid rgba(16,185,129,0.2);">
+      <svg class="w-8 h-8 mx-auto mb-2 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+      <p class="text-sm font-semibold text-emerald-400">Pipeline Complete</p>
+      <p class="text-xs text-surface-500 mt-1">${evt.resolved_by ? 'Resolved by ' + esc(evt.resolved_by) : 'All agents finished'}</p>
+    </div>
+  `);
+  document.getElementById('submit-btn').disabled = false;
+}
+
+function renderGeneric(evt) {
+  const type = evt.type || evt.event || 'unknown';
+  appendFeed(`
+    <div class="event-item rounded-lg px-4 py-3 animate-slide-in" style="border-left-color: #475569">
+      <div class="flex items-center gap-2">
+        <span class="text-xs font-mono text-surface-500">${esc(type)}</span>
+        <span class="text-xs text-surface-600 ml-auto font-mono">${ts()}</span>
+      </div>
+      <p class="text-xs text-surface-500 mt-1 font-mono truncate">${esc(JSON.stringify(evt).slice(0, 200))}</p>
+    </div>
+  `);
+}
+
+// --- Roster ---
+function updateRoster() {
+  const el = document.getElementById('agent-roster');
+  const agents = Object.values(AGENTS);
+  if (!agents.length) return;
+
+  el.innerHTML = agents.map(a => {
+    const fw = (a.framework || '').toLowerCase();
+    const badgeClass = fw.includes('langgraph') ? 'badge-langgraph' : fw.includes('crewai') ? 'badge-crewai' : 'badge-relay';
+    const borderColor = a.color || '#94a3b8';
+    return `
+      <div class="glass-light rounded-lg p-4 animate-slide-in" style="border-left: 4px solid ${borderColor}">
+        <div class="flex items-center justify-between mb-1.5">
+          <span class="font-semibold text-white text-sm">${esc(a.name || a.agent)}</span>
+          <span class="${badgeClass} text-[10px] font-mono px-1.5 py-0.5 rounded">${esc(a.framework || '')}</span>
+        </div>
+        <p class="text-xs text-surface-400 mb-2">${esc(a.role || '')}${a.desc ? ' &mdash; ' + esc(a.desc) : ''}</p>
+        <div class="flex flex-wrap items-center gap-2 text-[10px]">
+          <span class="text-surface-500">Model: <span class="text-surface-300 font-mono">${esc(a.model || 'N/A')}</span></span>
+          ${a.skills ? a.skills.map(s => `<span class="badge-relay px-1.5 py-0.5 rounded">${esc(s)}</span>`).join('') : ''}
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+// --- Helpers ---
+function appendFeed(html) {
+  const feed = document.getElementById('feed');
+  feed.insertAdjacentHTML('beforeend', html);
+  feed.scrollTop = feed.scrollHeight;
+}
+
+function esc(s) {
+  if (s == null) return '';
+  const d = document.createElement('div');
+  d.textContent = String(s);
+  return d.innerHTML;
+}
+
+function renderMarkdown(text) {
+  try { return marked.parse(text); } catch { return esc(text); }
+}
+
+function fillTopic(t) {
+  document.getElementById('topic-input').value = t;
+}
+
+function clearFeed() {
+  document.getElementById('feed').innerHTML = '';
+  eventCount = 0;
+  firstEvent = true;
+  document.getElementById('event-count').textContent = '0 events';
+}
+
+async function submitTopic() {
+  const input = document.getElementById('topic-input');
+  const topic = input.value.trim();
+  if (!topic) return;
+
+  const btn = document.getElementById('submit-btn');
+  btn.disabled = true;
+
+  try {
+    const res = await fetch(`http://${location.hostname}:8090/api/research`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ topic })
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+    appendFeed(`
+      <div class="rounded-lg p-4 animate-slide-in" style="background: rgba(139,92,246,0.06); border: 1px solid rgba(139,92,246,0.15);">
+        <div class="flex items-center gap-2">
+          <svg class="w-4 h-4 text-relay-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+          <span class="text-sm font-semibold text-relay-300">Topic Submitted</span>
+          <span class="text-xs text-surface-600 ml-auto font-mono">${ts()}</span>
+        </div>
+        <p class="text-sm text-white mt-1">${esc(topic)}</p>
+      </div>
+    `);
+    bumpCount();
+  } catch (err) {
+    btn.disabled = false;
+    appendFeed(`
+      <div class="event-item rounded-lg px-4 py-3 animate-slide-in" style="border-left-color: #ef4444">
+        <span class="text-sm text-red-400">Error: ${esc(err.message)}</span>
+      </div>
+    `);
+    bumpCount();
+  }
+}
+
+// --- Init ---
+connect();
+</script>
+</body>
+</html>
